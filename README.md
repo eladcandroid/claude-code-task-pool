@@ -28,6 +28,28 @@ It needs a version of Claude Code that supports mods and one-step install (2.1.2
 - `/pool <task>` adds a task from the prompt box, without opening anything.
 - Paste or drop a picture into the pane's text box. It becomes `[Image #1]`, and Claude gets the file.
 
+### With the keyboard
+
+`/pool` or `ctrl+x tab` gives the pane the keyboard. `Esc` gives it back to the chat.
+
+| Key | Does |
+| --- | --- |
+| `↑` `↓`, `Tab` | move between the text box, the tasks and the buttons |
+| `Enter` on a task | opens it |
+| `n` | to the text box, for a new task |
+| `t` | moves the task to the top of the queue |
+| `d` | removes it |
+| `z` | brings back what was removed last |
+| `r` / `f` | a task that needs you: queue it again / mark it finished |
+| `p` | pause or resume |
+| `c` | clear the finished ones |
+
+The letters work on a task or a button, not while you type in the text box. They also work when the keyboard is in Hebrew.
+
+### One task
+
+`Enter` or a click on a task opens it over the whole window: all of its text, its pictures, what was done and what is left. The keys are written on its buttons: `j` and `k` go to the next and the previous task, `Esc` or `q` goes back to the list.
+
 The pane has a place beside the chat in a wide terminal (about 144 columns or more).
 
 ### What happens to a task

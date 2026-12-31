@@ -11,8 +11,11 @@ export type Draft = { text: string; last: number; images: Record<string, string>
 /** `by` = by the path written in the text; null = no such picture */
 export type Pics = { by: Record<string, Pic | null>; draft: Draft }
 
+/** What the keyboard is on in the pane (the key of an element), and the task that is open. `isInline` = in the pane itself, not over the whole window */
+export type Nav = { ring: string; open: string; isInline: boolean }
+
 declare module 'claude-code' {
   interface PluginState {
-    'task-pool': { view: Shaped<View>; pics: Shaped<Pics> }
+    'task-pool': { view: Shaped<View>; pics: Shaped<Pics>; nav: Shaped<Nav> }
   }
 }

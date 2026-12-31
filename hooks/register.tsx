@@ -1,12 +1,14 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, RenderChildren } from 'claude-code'
+import type { EngineInterface, Register, RenderChildren, RenderInput } from 'claude-code'
 
-import type { Draft, Pics, Pool, Status, Task, View } from '../types'
+import type { Draft, Nav, Pics, Pool, Status, Task, View } from '../types'
 import { cellsFor, keep, mapPaths, mark, marked, named, pathsIn, sweep, thumb, unnamed } from './images'
+import { canRemove, canTop, inOrder, isWaiting, keyAct, type Act } from './keys'
 import { BLANK_L, rtlRows } from './rtl'
 import { WORDS } from './words'
 
 const PANE = 'task-pool'
+const POPUP = 'task-pool-task'
 let isRtl = false
 let W = WORDS.en
 const title = () => `${BLANK_L}${W.title}${BLANK_L}`
@@ -16,18 +18,21 @@ const LOST = 60_000 // a task still "running" while the session is idle this lon
 const BEAT = 20_000
 const DEAD = 90_000 // a worker session silent this long is gone
 const KEEP_DONE = 20
+const REDRAW = 60
 const FIELD = 2 // rows of the text box
 
 const EMPTY: Pool = { tasks: [], isPaused: false, worker: null }
 const view = atom({ plugin: 'task-pool', key: 'view' } as const, { ...EMPTY, isMine: false } as View, { shape: 'view-1' })
 const NO_DRAFT: Draft = { text: '', last: 0, images: {}, shown: [] }
 const pics = atom({ plugin: 'task-pool', key: 'pics' } as const, { by: {}, draft: NO_DRAFT } as Pics, { shape: 'pics-2' })
+const nav = atom({ plugin: 'task-pool', key: 'nav' } as const, { ring: '', open: '', isInline: false } as Nav, { shape: 'nav-2' })
 
 type $$ = EngineInterface
 let turn: { id: string; task: string } | null = null
 let idleSince = 0
 let isTicking = false
 const making = new Set<string>()
+let removed: { task: Task; at: number }[] = [] // the last ones removed and their places, for undo
 
 const keyOf = async ($: $$) => `pool:${(await $.session.repo())?.root ?? (await $.session.cwd())}`
 const patch = (p: Pool, id: string, set: Partial<Task>): Pool => ({ ...p, tasks: p.tasks.map(t => (t.id === id ? { ...t, ...set } : t)) })
@@ -162,6 +167,76 @@ async function tick($: $$): Promise<void> {
   }
 }
 
+/* ---- what a person does to a task: the same from a button, a key and the popup */
+
+async function remove($: $$, which: (t: Task) => boolean): Promise<void> {
+  let out: typeof removed = []
+  await change($, q => {
+    out = q.tasks.flatMap((task, at) => (which(task) && canRemove(task) ? [{ task, at }] : []))
+    return out.length ? { ...q, tasks: q.tasks.filter(t => !out.some(x => x.task === t)) } : q
+  })
+  if (!out.length) return
+  removed = out
+  $.ui.toast(W.removed(out.length))
+}
+async function undo($: $$): Promise<void> {
+  const back = removed
+  removed = []
+  await change($, q => {
+    const tasks = [...q.tasks]
+    for (const { task, at } of back) if (!tasks.some(t => t.id === task.id)) tasks.splice(at, 0, task)
+    return tasks.length > q.tasks.length ? { ...q, tasks } : q
+  })
+}
+const toTop = ($: $$, id: string) => change($, q => {
+  const t = q.tasks.find(x => x.id === id)
+  return t && canTop(q, t) ? { ...q, tasks: [t, ...q.tasks.filter(x => x !== t)] } : q
+})
+const settle = ($: $$, id: string, set: Partial<Task>) => change($, q => (q.tasks.some(t => t.id === id && isWaiting(t)) ? patch(q, id, set) : q))
+const again = ($: $$, id: string) => settle($, id, { status: 'queued', note: '', left: '' })
+const finish = ($: $$, id: string) => settle($, id, { status: 'done' })
+const pause = ($: $$) => change($, q => ({ ...q, isPaused: !q.isPaused }))
+
+const ringAt = ($: $$, key: string) => update($, nav, n => (n.ring === key ? n : { ...n, ring: key }))
+/** Not waited for: a press or a key ends before it */
+function ringTo($: $$, key: string): void {
+  const go = async () => {
+    await $.clock.sleep(REDRAW) // the ring is kept by place: asked before the new order is drawn, it lands on the neighbour
+    const out = await $.ui.focus({ requestId: PANE, key })
+    if (!('deny' in out)) await ringAt($, key) // our own hook does not hear a move that we make
+  }
+  void go().catch(() => undefined)
+}
+/** Over the whole window; in the pane itself where it sits above the prompt: a narrow terminal does not let a mod open a pane again by itself. */
+async function popup($: $$, id: string, isInline: boolean): Promise<void> {
+  await update($, nav, n => ({ ...n, open: id, isInline }))
+  if (isInline) return ringTo($, 'close')
+  await $.ui.close({ id: PANE }) // a pane that has the keyboard does not give it to another; closing the popup opens this one again
+  await $.ui.open({ id: POPUP, title: `${BLANK_L}${W.task}${BLANK_L}`, focus: true, closeOnEscape: true, placement: 'full' })
+}
+/** The task is closed: the keyboard goes back to it in the list. Heard from Esc and from our own buttons, done once. */
+async function back($: $$): Promise<void> {
+  const { open, isInline } = await read($, nav)
+  if (!open) return
+  await update($, nav, n => ({ ...n, open: '' }))
+  if (!isInline) await $.ui.open({ id: PANE, title: title(), focus: true }).catch(() => undefined)
+  ringTo($, (await load($)).tasks.some(t => t.id === open) ? `t-${open}` : 'new')
+}
+const closePopup = async ($: $$) => {
+  if (!(await read($, nav)).isInline) await $.ui.close({ id: POPUP })
+  await back($)
+}
+const act = async ($: $$, a: Act): Promise<void> => {
+  if (a.do === 'pause') await pause($)
+  if (a.do === 'undo') await undo($)
+  if (a.do === 'clear') await remove($, t => t.status === 'done')
+  if (a.do === 'remove') await remove($, t => t.id === a.id)
+  if (a.do === 'top') await toTop($, a.id!)
+  if (a.do === 'again') await again($, a.id!)
+  if (a.do === 'finish') await finish($, a.id!)
+  if (a.to) ringTo($, a.to)
+}
+
 /** Hebrew comes back wrapped and in screen order; other text is wrapped here. */
 function rowsOf(text: string, width: number): string[] {
   const rows = rtlRows(text, width).map(r => r.map(c => c.c).join(''))
@@ -176,6 +251,94 @@ function rowsOf(text: string, width: number): string[] {
     return out
   })
 }
+
+/** One task, whole */
+const details = async ($: $$, e: RenderInput<'Pane'>) => {
+  const ui = $.ui.resolve(e)
+  const { Box, Text, Button } = ui
+  const { open } = await read($, nav)
+  const p = await read($, view)
+  const { by: small } = await read($, pics)
+  const list = inOrder(p)
+  const at = list.findIndex(t => t.id === open)
+  const t = list[at]
+  const isTerminal = e.surface === 'terminal'
+  const width = Math.min(100, Math.max(20, e.props.bodyColumns - 2))
+  const inner = width - 4 // the frame and one blank at each side
+  const bar = () => (isTerminal ? <Text>{BLANK_L}</Text> : null)
+  const side = isRtl ? 'flex-end' : 'flex-start'
+  const words = (text: string, look: { bold?: boolean; dimColor?: boolean; color?: string } = {}) =>
+    isTerminal
+      ? rowsOf(text, inner - 2).map(r => (
+          <Text {...look} wrap="truncate-end">
+            {BLANK_L}
+            {r}
+            {BLANK_L}
+          </Text>
+        ))
+      : [<Text {...look}>{text}</Text>]
+  const part = (head: string, body: RenderChildren) => (
+    <Box flexDirection="column" width="100%" alignItems={side}>
+      {words(head, { bold: true })}
+      {body}
+    </Box>
+  )
+  const button = (key: string, hotkey: string, label: string, onPress: () => unknown, isFirst = false) => (
+    <Box>
+      {bar()}
+      <Button key={key} hotkey={hotkey} label={label} plain onPress={async () => void (await onPress())} {...(isFirst ? { autoFocus: true as const } : {})} />
+      {bar()}
+    </Box>
+  )
+  const then = (what: Promise<unknown>) => what.then(() => closePopup($))
+  const beside = list[at + 1] ?? list[at - 1]
+  const show1 = (to: Task) => update($, nav, n => ({ ...n, open: to.id }))
+  const paths = t ? pathsIn(t.text) : []
+  const photos = () => {
+    const pictures = paths.flatMap(path => (small[path] ? [small[path]!] : [])).slice(0, 4)
+    if (e.surface !== 'terminal' || !pictures.length) return null
+    const { Image } = $.ui.resolve(e)
+    const each = Math.min(48, Math.floor((inner - pictures.length + 1) / pictures.length))
+    if (each < 4) return null
+    return (
+      <Box flexDirection="row" gap={1}>
+        {pictures.map((pic, i) => {
+          const box = cellsFor(pic, each, 12)
+          return <Image key={`big-${i}`} source={{ file: pic.file, format: 'png' }} columns={box.columns} rows={box.rows} alt={W.picture} />
+        })}
+      </Box>
+    )
+  }
+  const LOOK: Record<Status, string | undefined> = { running: 'success', background: 'success', waiting: 'warning', queued: undefined, done: undefined }
+  const minutes = t ? Math.max(0, Math.floor(((await $.clock.now()) - t.at) / 60_000)) : 0
+  const ago = minutes < 60 ? W.ago(minutes, 'm') : minutes < 1440 ? W.ago(Math.floor(minutes / 60), 'h') : W.ago(Math.floor(minutes / 1440), 'd')
+  return (
+    <Box width="100%" justifyContent="center">
+      <Box flexDirection="column" gap={1} width={width} borderStyle="round" paddingX={1} alignItems={side}>
+        {t ? (
+          <Box flexDirection="column" width="100%" alignItems={side}>
+            {words(`${W.is[t.status]} · ${ago}`, LOOK[t.status] ? { color: LOOK[t.status]! } : { dimColor: true })}
+          </Box>
+        ) : (
+          <Box>{words(W.gone, { dimColor: true })}</Box>
+        )}
+        {t && part(W.asked, words(named(t.text).trim()))}
+        {t && photos()}
+        {t && t.note && t.status !== 'queued' && part(t.status === 'done' ? W.report : W.question, words(t.note, { color: 'suggestion' }))}
+        {t && t.left && t.status !== 'queued' && part(W.still, words(t.left, { color: 'warning' }))}
+        <Box flexWrap="wrap" columnGap={2} width="100%" justifyContent={side}>
+          {button('close', 'q', W.act.close, () => closePopup($), true)}
+          {t && isWaiting(t) && button('again', 'r', W.act.again, () => then(again($, t.id)))}
+          {t && isWaiting(t) && button('finish', 'f', W.act.finish, () => then(finish($, t.id)))}
+          {t && canTop(p, t) && button('top', 't', W.act.top, () => then(toTop($, t.id)))}
+          {t && canRemove(t) && button('remove', 'd', W.act.remove, () => then(remove($, x => x.id === t.id).then(() => beside && show1(beside))))}
+          {t && list.length > 1 && button('back', 'k', W.act.back, () => show1(list.at(at - 1)!))}
+          {t && list.length > 1 && button('next', 'j', W.act.next, () => show1(list[(at + 1) % list.length]!))}
+        </Box>
+      </Box>
+    </Box>
+  )
+ }
 
 export const register: Register = (on, options) => {
   isRtl = options.language === 'he'
@@ -214,6 +377,7 @@ export const register: Register = (on, options) => {
       await add($, e.args)
       return { text: W.added }
     }
+    await update($, nav, n => ({ ...n, open: '' }))
     await $.ui.open({ id: PANE, title: title(), focus: true })
     return { text: W.open }
   })
@@ -264,11 +428,42 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
+  on('ui.focus', { requestId: PANE }, async ($, e, next) => {
+    const out = await next(e)
+    if (!('deny' in out)) await ringAt($, e.element ?? '')
+    return out
+  })
+
+  // Tab, the arrows and Enter are the engine's; here: up and down go from task to task, and one letter does what a button does
+  on('ui.key', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    if (e.ctrl || e.meta) return next(e)
+    const { ring, open } = await read($, nav)
+    if (open) {
+      if (e.key !== 'escape') return next(e) // the letters are on its buttons
+      void back($).catch(() => undefined)
+      return {}
+    }
+    const a = keyAct(e.key, ring, await read($, view))
+    if (!a) return next(e)
+    void act($, a).catch(() => undefined) // a key is answered at once, the write may take longer
+    return {}
+  })
+
+  on('ui.close', { id: POPUP }, async ($, e, next) => {
+    const out = await next(e)
+    if (e.origin?.kind === 'person') await back($)
+    return out
+  })
+
+  on('ui.render', { component: 'Pane', requestId: POPUP }, details)
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    if ((await read($, nav)).open) return details($, e)
     const ui = $.ui.resolve(e)
     const { Box, Text, Button, Input } = ui
     const p = await read($, view)
     const { by: small, draft } = await read($, pics)
+    const { ring } = await read($, nav)
     const width = Math.max(16, e.props.bodyColumns)
     const isTerminal = e.surface === 'terminal'
     const by = (...s: Status[]) => p.tasks.filter(t => s.includes(t.status))
@@ -331,21 +526,28 @@ export const register: Register = (on, options) => {
     }
     const LOOK: Record<Status, { color?: string; dimColor?: boolean }> = { running: { color: 'success' }, background: { color: 'success' }, waiting: { color: 'warning' }, queued: {}, done: { dimColor: true } }
     const task = (t: Task) => {
-      const canMove = t.status === 'queued'
-      const w = width - (t.status === 'running' ? 4 : 10)
+      const w = width - (t.status === 'running' ? 5 : 11) // one column is the bar that marks where the keyboard is
+      const isOn = e.props.isFocused && ring === `t-${t.id}`
       const paths = pathsIn(t.text)
       const photo = t.status === 'done' ? null : photos(paths, w, 6, `p-${t.id}`)
       const words = named(t.text).replace(/\s+/g, ' ').trim()
+      const body = [...(words ? line(words, w, { ...LOOK[t.status], ...(isOn ? { bold: true, dimColor: false } : {}) }, t.status === 'done' ? 1 : 3) : []), photo, ...(t.note && t.status !== 'queued' ? line(t.note, w, { color: 'suggestion' }, 6) : []), ...(t.left && t.status !== 'queued' ? line(W.left(t.left), w, { color: 'warning' }, 4) : [])]
       return row(
-        [...(words ? line(words, w, LOOK[t.status], t.status === 'done' ? 1 : 3) : []), photo, ...(t.note && t.status !== 'queued' ? line(t.note, w, { color: 'suggestion' }, 6) : []), ...(t.left && t.status !== 'queued' ? line(W.left(t.left), w, { color: 'warning' }, 4) : [])],
+        [
+          <Button key={`t-${t.id}`} label={words || W.picture} plain onPress={() => popup($, t.id, isTerminal && e.props.placement === 'inline')}>
+            <Box flexDirection="column" alignItems={isRtl ? 'flex-end' : 'flex-start'} {...(isOn ? { backgroundColor: 'userMessageBackground' as const } : {})}>
+              {body}
+            </Box>
+          </Button>,
+        ],
         t.status === 'running' ? undefined : (
           <Box gap={1}>
-            <Button key={`x-${t.id}`} label="✕" plain dimColor onPress={() => void change($, q => ({ ...q, tasks: q.tasks.filter(x => x.id !== t.id) }))} />
-            {canMove && by('queued')[0]?.id !== t.id && (
-              <Button key={`up-${t.id}`} label="↑" plain dimColor onPress={() => void change($, q => ({ ...q, tasks: [...q.tasks.filter(x => x.id === t.id), ...q.tasks.filter(x => x.id !== t.id)] }))} />
+            <Button key={`x-${t.id}`} label="✕" plain dimColor onPress={() => void remove($, x => x.id === t.id)} />
+            {canTop(p, t) && (
+              <Button key={`up-${t.id}`} label="↑" plain dimColor onPress={() => void toTop($, t.id)} />
             )}
-            {t.status === 'waiting' && <Button key={`re-${t.id}`} label="↻" plain dimColor onPress={() => void change($, q => patch(q, t.id, { status: 'queued', note: '', left: '' }))} />}
-            {t.status === 'waiting' && <Button key={`ok-${t.id}`} label="✓" plain dimColor onPress={() => void change($, q => patch(q, t.id, { status: 'done' }))} />}
+            {t.status === 'waiting' && <Button key={`re-${t.id}`} label="↻" plain dimColor onPress={() => void again($, t.id)} />}
+            {t.status === 'waiting' && <Button key={`ok-${t.id}`} label="✓" plain dimColor onPress={() => void finish($, t.id)} />}
           </Box>
         ),
       )
@@ -375,12 +577,12 @@ export const register: Register = (on, options) => {
               }}
             />
           ) : (
-            <Button key="pause" label={p.isPaused ? W.resume : W.pause} onPress={() => void change($, q => ({ ...q, isPaused: !q.isPaused }))} />
+            <Button key="pause" label={p.isPaused ? W.resume : W.pause} onPress={() => void pause($)} />
           ),
         )}
         {done.length > 0 && row(
           [],
-          <Button key="clear" label={W.clear(done.length)} onPress={() => void change($, q => ({ ...q, tasks: q.tasks.filter(t => t.status !== 'done') }))} />,
+          <Button key="clear" label={W.clear(done.length)} onPress={() => void remove($, t => t.status === 'done')} />,
         )}
         {isTerminal ? (
           <Box flexDirection="row" width="100%">
@@ -395,6 +597,7 @@ export const register: Register = (on, options) => {
         {section(W.queued(by('queued').length), by('queued'))}
         {section(W.done, done)}
         {p.tasks.length === 0 && row(line(W.empty, width, { dimColor: true }))}
+        {isTerminal && row(line(e.props.isFocused ? W.keys : W.enter, width - 2, { dimColor: true }, 6))}
       </Box>
     )
   })

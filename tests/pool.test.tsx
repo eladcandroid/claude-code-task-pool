@@ -7,10 +7,14 @@ const PANE = paneOf(44)
 function engine(on: any, id = 's1', store: Record<string, unknown> = {}) {
   const clock = mock.clock(on, { now: 1_000_000 })
   mock.store(on, store as never)
-  const w = { status: 'idle', draft: '', sent: [] as string[], drop: '' }
+  const w = { status: 'idle', draft: '', sent: [] as string[], drop: '', opened: [] as any[] }
   on('command.register', () => ({ value: { command: 'pool' } }))
   on('tool.register', (_: unknown, e: any) => ({ value: { tool: `mcp__task-pool__${e.name}` } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.open', (_: unknown, e: any) => {
+    w.opened.push(e)
+    return { value: { isPlaced: true } }
+  })
+  on('ui.close', () => ({ value: undefined }))
   on('ui.status', () => ({ value: undefined }))
   on('ui.toast', () => ({ value: undefined }))
   on('session.id', () => ({ value: id }))
@@ -234,5 +238,60 @@ test('a long English summary goes on to the next row', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /one two/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /twelve/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /one two.*twelve/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a task opens in a popup with everything about it; closing goes back to it in the list', async ($, on) => {
+  const { w } = engine(on)
+  w.status = 'busy'
+  await $.session.start(START)
+  const long = `${'word '.repeat(80)}\nlast line`
+  await run($, long)
+  await run($, 'other')
+  const [a, b] = (await list($)).map(t => t.id)
+  await $.tool.call({ tool: 'mcp__task-pool__report', id: a!, status: 'waiting', note: 'which one?', left: 'to choose' } as never)
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const pane = await $.ui.mount({ ...PANE, surface })
+    await pane.press({ key: `t-${a}` })
+    expect(w.opened.at(-1)).toMatchObject({ id: 'task-pool-task', focus: true, closeOnEscape: true })
+    const pop = await $.ui.mount({ ...paneOf(90), requestId: 'task-pool-task', surface } as never) as any
+    for (const text of [/last line/, /which one\?/, /to choose/]) expect(await pop.find({ type: 'Text', text })).toBeDefined()
+    await pop.press({ key: 'next' })
+    expect(await pop.find({ type: 'Text', text: /other/ })).toBeDefined()
+    expect(await pop.find({ key: 'again' })).toBeUndefined()
+    await pop.press({ key: 'back' })
+    await pop.press({ key: 'close' })
+    expect(w.opened.at(-1)).toMatchObject({ id: 'task-pool', focus: true })
+    await pop.unmount()
+    await pane.unmount()
+  }
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await pane.press({ key: `t-${a}` })
+  const pop = await $.ui.mount({ ...paneOf(90), requestId: 'task-pool-task', surface: 'terminal' } as never) as any
+  await pop.press({ key: 'finish' })
+  expect((await list($)).map(t => [t.id, t.status])).toEqual([[a, 'done'], [b, 'queued']])
+  await pop.unmount()
+  await pane.unmount()
+})
+
+test('in a narrow terminal the task opens in the pane itself, and closing it draws the list again', async ($, on) => {
+  const { w } = engine(on)
+  w.status = 'busy'
+  await $.session.start(START)
+  await run($, 'first')
+  await run($, 'second')
+  const [a, b] = (await list($)).map(t => t.id)
+  const base = paneOf(80)
+  const before = w.opened.length
+  const ui = await $.ui.mount({ ...base, props: { ...base.props, placement: 'inline' }, surface: 'terminal' } as never) as any
+  await ui.press({ key: `t-${b}` })
+  expect(w.opened.length).toBe(before)
+  expect(await ui.find({ key: 'new' })).toBeUndefined()
+  await ui.press({ key: 'close' })
+  expect(await ui.find({ key: 'new' })).toBeDefined()
+  await ui.press({ key: `t-${b}` })
+  await ui.press({ key: 'remove' })
+  expect((await list($)).map(t => t.id)).toEqual([a])
+  expect(await ui.find({ key: `t-${a}` })).toBeDefined()
   await ui.unmount()
 })
