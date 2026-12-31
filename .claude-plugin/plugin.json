@@ -1,0 +1,23 @@
+{
+  "name": "task-pool",
+  "version": "0.2.0",
+  "description": "A pool of tasks beside the chat: add at any time, Claude takes the next one when it is free and says what was done.",
+  "types": "./types/index.d.ts",
+  "license": "MIT",
+  "author": {
+    "name": "eladcandroid"
+  },
+  "repository": "https://github.com/eladcandroid/claude-code-task-pool",
+  "userConfig": {
+    "language": {
+      "type": "string",
+      "title": "Language",
+      "description": "Language of the pane; Hebrew is laid out from right to left",
+      "options": [
+        "en",
+        "he"
+      ],
+      "default": "en"
+    }
+  }
+}
