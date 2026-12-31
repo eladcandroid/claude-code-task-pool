@@ -1,6 +1,6 @@
 {
   "name": "task-pool",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "A pool of tasks beside the chat: add at any time, Claude takes the next one when it is free and says what was done.",
   "types": "./types/index.d.ts",
   "license": "MIT",

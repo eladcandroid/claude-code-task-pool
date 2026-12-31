@@ -552,11 +552,13 @@ export const register: Register = (on, options) => {
         ),
       )
     }
+    /** A thin line between two tasks */
+    const rule = () => <Text dimColor wrap="truncate-end">{`${BLANK_L}${'─'.repeat(width - 2)}${BLANK_L}`}</Text>
     const section = (title: string, list: Task[]) =>
       list.length > 0 && (
         <Box flexDirection="column" width="100%">
           {row(line(title, width, { bold: true }))}
-          {list.map(task)}
+          {isTerminal ? list.flatMap((t, i) => (i ? [rule(), task(t)] : [task(t)])) : <Box flexDirection="column" width="100%" gap={1}>{list.map(task)}</Box>}
         </Box>
       )
     const isBusy = by('running', 'background').length > 0

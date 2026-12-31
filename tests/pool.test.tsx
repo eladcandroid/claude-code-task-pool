@@ -295,3 +295,17 @@ test('in a narrow terminal the task opens in the pane itself, and closing it dra
   expect(await ui.find({ key: `t-${a}` })).toBeDefined()
   await ui.unmount()
 })
+
+test('a line stands between two tasks of a list, not before the first or after the last', async ($, on) => {
+  const { w } = engine(on)
+  w.status = 'busy'
+  await $.session.start(START)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const lines = async () => (await ui.findAll({ type: 'Text', text: /──/ })).length
+  await run($, 'a')
+  expect(await lines()).toBe(0)
+  await run($, 'b')
+  await run($, 'c')
+  expect(await lines()).toBe(2)
+  await ui.unmount()
+})
