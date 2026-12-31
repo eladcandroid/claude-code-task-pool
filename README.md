@@ -58,7 +58,7 @@ The pane has a place beside the chat in a wide terminal (about 144 columns or mo
 
 ## Hebrew
 
-Set the `language` option to `he` in the plugin's settings (`/config`) for a Hebrew pane, laid out from right to left. Hebrew tasks are drawn in the right order in either language, with the code of [hebrew-rtl](https://github.com/eladcandroid/claude-code-hebrew-rtl).
+Run `/plugin configure task-pool@claude-code-task-pool` and set `language` to `he` for a Hebrew pane, laid out from right to left. Hebrew tasks are drawn in the right order in either language, with the code of [hebrew-rtl](https://github.com/eladcandroid/claude-code-hebrew-rtl).
 
 ## Development
 
